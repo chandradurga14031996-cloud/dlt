@@ -1,0 +1,192 @@
+{
+  "format": "ca-ssan-q16-v1",
+  "checkpoint_sha256": "435f678cf26a12821de5e204aee2298324522d6d0fa67e0eedb190cad09bb963",
+  "fractional_bits": 16,
+  "word_bits": 32,
+  "accumulator_bits": 64,
+  "weight_bits": 8,
+  "zero_code": "80",
+  "exponent_range": [
+    -7,
+    7
+  ],
+  "layout": "C order: output,input,kernel; channel-major features",
+  "rounding": "nearest-even at export; arithmetic right shift and floor division during inference",
+  "saturation": "signed int32 after affine, attention, membrane and final average",
+  "threshold_q16": [
+    13107,
+    13107,
+    13107,
+    13107
+  ],
+  "confidence": "host softmax probability margin; not RTL",
+  "timesteps": [
+    3,
+    6,
+    10
+  ],
+  "layers": {
+    "c1": {
+      "shape": [
+        16,
+        1,
+        5
+      ],
+      "weights": "c1_weights.hex",
+      "bias": "c1_bias.hex"
+    },
+    "c2": {
+      "shape": [
+        24,
+        16,
+        3
+      ],
+      "weights": "c2_weights.hex",
+      "bias": "c2_bias.hex"
+    },
+    "q": {
+      "shape": [
+        16,
+        24,
+        1
+      ],
+      "weights": "q_weights.hex",
+      "bias": "q_bias.hex"
+    },
+    "k": {
+      "shape": [
+        16,
+        24,
+        1
+      ],
+      "weights": "k_weights.hex",
+      "bias": "k_bias.hex"
+    },
+    "v": {
+      "shape": [
+        24,
+        24,
+        1
+      ],
+      "weights": "v_weights.hex",
+      "bias": "v_bias.hex"
+    },
+    "proj": {
+      "shape": [
+        64,
+        120
+      ],
+      "weights": "proj_weights.hex",
+      "bias": "proj_bias.hex"
+    },
+    "head.0": {
+      "shape": [
+        32,
+        70
+      ],
+      "weights": "head_0_weights.hex",
+      "bias": "head_0_bias.hex"
+    },
+    "head.2": {
+      "shape": [
+        4,
+        32
+      ],
+      "weights": "head_2_weights.hex",
+      "bias": "head_2_bias.hex"
+    }
+  },
+  "vectors": [
+    {
+      "name": "zero",
+      "input": "zero_input.hex",
+      "logits": "zero_logits.hex",
+      "class_id": 1,
+      "timesteps": 6,
+      "torch_class": 1,
+      "torch_timesteps": 6,
+      "max_logit_error": 8.063018321990967e-05
+    },
+    {
+      "name": "random",
+      "input": "random_input.hex",
+      "logits": "random_logits.hex",
+      "class_id": 0,
+      "timesteps": 3,
+      "torch_class": 0,
+      "torch_timesteps": 3,
+      "max_logit_error": 0.0002644062042236328
+    },
+    {
+      "name": "impulse",
+      "input": "impulse_input.hex",
+      "logits": "impulse_logits.hex",
+      "class_id": 0,
+      "timesteps": 3,
+      "torch_class": 0,
+      "torch_timesteps": 3,
+      "max_logit_error": 0.0001512765884399414
+    },
+    {
+      "name": "development_class_0",
+      "input": "development_class_0_input.hex",
+      "logits": "development_class_0_logits.hex",
+      "class_id": 3,
+      "timesteps": 10,
+      "torch_class": 3,
+      "torch_timesteps": 10,
+      "max_logit_error": 4.982948303222656e-05
+    },
+    {
+      "name": "development_class_1",
+      "input": "development_class_1_input.hex",
+      "logits": "development_class_1_logits.hex",
+      "class_id": 1,
+      "timesteps": 3,
+      "torch_class": 1,
+      "torch_timesteps": 3,
+      "max_logit_error": 0.0002808570861816406
+    },
+    {
+      "name": "development_class_2",
+      "input": "development_class_2_input.hex",
+      "logits": "development_class_2_logits.hex",
+      "class_id": 2,
+      "timesteps": 3,
+      "torch_class": 2,
+      "torch_timesteps": 3,
+      "max_logit_error": 0.000423431396484375
+    }
+  ],
+  "files_sha256": {
+    "c1_bias.hex": "44bfa051198b4a3038c914fae611616d66dd493a4f7e1feaa3aa08ec13f4a441",
+    "c1_weights.hex": "b223a86fbd86aa4c3eaa3b88e0e59bee16f5c80c8da8c30f6a3ee59427f465ec",
+    "c2_bias.hex": "72c29ea58bdf44327c3b43041a648db19517e766124f9528850243a395056d18",
+    "c2_weights.hex": "e564e2c091569283243eea3988e45ea3f3230e62ffca9d399cd5ff2ce3f357f9",
+    "development_class_0_input.hex": "e92135e49b931a00b198165f1b86ed15b708c5efef736a7c4b2c4c3dac8f1683",
+    "development_class_0_logits.hex": "3704bf63f3deedbe914e3e1b53b2b17e9ab1706f406e900a2662cd23de69217c",
+    "development_class_1_input.hex": "edd256d2b3581ddd79edb20d8c35323836f6a40f2008fe5becf9a1b63b59236c",
+    "development_class_1_logits.hex": "5612a236782cbb23bda501608928cca8c6ad60762c907b3ac59d8bb69c54962c",
+    "development_class_2_input.hex": "c50ce4a00e19a59e089ab017f5bd7dc14ba6cf0278f0a1895e2dedfb9749935c",
+    "development_class_2_logits.hex": "e74491d736403164cd670063a8cc4f95e8cd6c54c87dcbbbef856b01159a9fa9",
+    "head_0_bias.hex": "0018455be33ff4fd325cfca06bf72f178f79e48bd59605fc234d607448a50f72",
+    "head_0_weights.hex": "acce615bce6f111163eb460677abd1bc590eaf29e37ca6c945c9b90f459746ac",
+    "head_2_bias.hex": "3f043bfb9d7021dc25ea8056fd03060c9cff92d98181115d9f098eca846df183",
+    "head_2_weights.hex": "38e3a0637cfd67befdd6d1ef89f6ecc315aaad1a78de38a6fc3b111c86b801a4",
+    "impulse_input.hex": "f3834fe9d8166920e6f950c33aa4ccb0110cf1be132ccf7e962aae44bd749716",
+    "impulse_logits.hex": "fe2dcfe85c1d2317e792bb4b963ccda9a263737f6b236101a9be43193893eaea",
+    "k_bias.hex": "86165022f3eafdb1a0995d3584af960abde3240f7be8afb95278e6935f5c1298",
+    "k_weights.hex": "c3be6e167ee638559baa67a7566b0da5c392ad5672a7ab3bdd583dd4b1beda04",
+    "proj_bias.hex": "42f7c3e7645a30923a2f469c5e5b4f2bd7f99a671eab41bb545e3f697dd408d9",
+    "proj_weights.hex": "aa1bd564dfa075ce1943a1132abc37fe881519db7910736c7404ae2b81ebf0de",
+    "q_bias.hex": "fe70f84b1bd30a84b6b7ac85a6f50ce9c010e3b978f1f86ac6b8127bc8901810",
+    "q_weights.hex": "2633bdb68fdfd5e75e8fb3cea7cae7efff844378f792a54ba90eb71e01f0fc3b",
+    "random_input.hex": "417e40565d098c939a6023d47da7012f7fa2dc4cc1151cfe0e3e3f8569811f77",
+    "random_logits.hex": "c02b256b7f6af0243f8609508bda63d177d526e14d9fbdb066429d47f2ece8e2",
+    "thresholds.hex": "ad7032fbc40fd16960bfe8ca2342aeeecdba3eaad69b5f695a38ecbdf1a1d642",
+    "v_bias.hex": "16bd6d333184b6ddd262e0f8891f6eea3e0d216f7db1a2de17c206eb46d0ddf5",
+    "v_weights.hex": "81d22ddeb9730b3d9f8dc97b4e8e8c9397bf2a4e85f864dd8d2b693b35987971",
+    "zero_input.hex": "abc42d21a82fec1f581de54c4e50b808596f4e4ddf19a67f7f4edcd2b7522fda",
+    "zero_logits.hex": "305c0e926078ea370fb47c071214c88043496cd66cd36719f58096c68bbe7ffd"
+  }
+}
