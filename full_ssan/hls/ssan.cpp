@@ -348,8 +348,16 @@ void ssan_accelerator(hls::stream<AxisWord> &input, hls::stream<AxisWord> &outpu
 }
 #else
 #include <cstdio>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 int main() {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1 ||
+        _setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
+#endif
     Sample packet[packet_words];
     size_t count = 0;
     while ((count = std::fread(packet, sizeof(Sample), packet_words, stdin)) == packet_words) {
