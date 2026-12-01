@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<Runs Version="1" Minor="0">
+	<Run Id="ssan_pynqz2_bd_axi_dma_0_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_axi_dma_0_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="ssan_pynqz2_bd_axi_smc_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_axi_smc_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="ssan_pynqz2_bd_auto_pc_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_auto_pc_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="ssan_pynqz2_bd_ssan_accelerator_top_0_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_ssan_accelerator_top_0_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="ssan_pynqz2_bd_processing_system7_0_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_processing_system7_0_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="ssan_pynqz2_bd_rst_ps7_0_100M_0_synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/ssan_pynqz2_bd_rst_ps7_0_100M_0_synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado"/>
+	<Run Id="synth_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/synth_1" FlowId="Vivado_Synthesis" FromStepId="vivado" ToStepId="vivado">
+		<Parent Id="ssan_pynqz2_bd_axi_dma_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_axi_smc_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_auto_pc_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_ssan_accelerator_top_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_processing_system7_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_rst_ps7_0_100M_0_synth_1"/>
+	</Run>
+	<Run Id="impl_1" LaunchDir="d:/phd/coursework/deeplear/dlpythonantigravity/ssan_pynqz2_proj/ssan_pynqz2_proj.runs/impl_1" FlowId="Vivado_Implementation" FromStepId="init_design" ToStepId="write_bitstream">
+		<Parent Id="synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_axi_dma_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_axi_smc_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_auto_pc_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_ssan_accelerator_top_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_processing_system7_0_0_synth_1"/>
+		<Parent Id="ssan_pynqz2_bd_rst_ps7_0_100M_0_synth_1"/>
+	</Run>
+</Runs>
+
