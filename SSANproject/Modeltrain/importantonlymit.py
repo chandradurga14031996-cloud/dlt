@@ -64,16 +64,44 @@ def get_valid_dataset_dir(user_path=None):
     return None
 
 def fast_baseline_filter(signal, lowcut=0.5, fs=360):
-    """Fast cumsum-based moving average filter to remove ECG baseline wander."""
-    w_high = int(fs / lowcut)
-    if len(signal) > w_high:
-        cs = np.cumsum(np.insert(signal, 0, 0))
-        baseline = (cs[w_high:] - cs[:-w_high]) / float(w_high)
-        pad_left = w_high // 2
-        pad_right = len(signal) - len(baseline) - pad_left
-        baseline = np.pad(baseline, (pad_left, pad_right), mode='edge')
-        return signal - baseline
-    return signal
+    """Causal moving-average subtraction; not an ideal 0.5 Hz high-pass filter."""
+    signal = np.asarray(signal, dtype=np.float64)
+    if not signal.size:
+        return signal
+    window = max(1, int(fs / lowcut))
+    cs = np.concatenate(([0.0], np.cumsum(signal)))
+    ends = np.arange(1, signal.size + 1)
+    starts = np.maximum(0, ends - window)
+    baseline = (cs[ends] - cs[starts]) / (ends - starts)
+    return signal - baseline
+
+
+def causal_rolling_zscore(signal, fs=360, history_seconds=10):
+    """Normalize using present/past ECG only; retrain after preprocessing changes."""
+    signal = np.asarray(signal, dtype=np.float64)
+    if not signal.size:
+        return signal.astype(np.float32)
+    window = max(2, int(fs * history_seconds))
+    cs = np.concatenate(([0.0], np.cumsum(signal)))
+    cs2 = np.concatenate(([0.0], np.cumsum(signal * signal)))
+    ends = np.arange(1, signal.size + 1)
+    starts = np.maximum(0, ends - window)
+    n = ends - starts
+    mean = (cs[ends] - cs[starts]) / n
+    variance = (cs2[ends] - cs2[starts]) / n - mean * mean
+    return ((signal - mean) / np.maximum(np.sqrt(np.maximum(variance, 0.0)), 1e-3)).astype(np.float32)
+
+
+def causal_rr_features(rr_raw, peak_index, history_length=20):
+    """At beat i, only intervals rr_raw[:i] have completed."""
+    hist = np.asarray(rr_raw[max(0, peak_index-history_length):peak_index], dtype=np.float64)
+    if hist.size < 2:
+        raise ValueError("Need at least two completed RR intervals")
+    median = np.median(hist) + 1e-6
+    cur, prev = hist[-1]/median, hist[-2]/median
+    avg = np.mean(hist)/median
+    return np.asarray([cur, prev, cur/(prev+1e-6), cur-prev,
+                       avg, cur/(avg+1e-6)], dtype=np.float32)
 
 # ------------------------------------------------------------------------------
 # 2. REAL MIT-BIH DATASET LOADER WITH PATIENT-RELATIVE RR NORMALIZATION
@@ -109,13 +137,13 @@ def load_real_mitbih_dataset(records, db_dir=None, window_size=180):
 
         raw_signal = record.p_signal.flatten()
         signal = fast_baseline_filter(raw_signal, fs=record.fs)
-        signal = (signal - np.mean(signal)) / (np.std(signal) + 1e-6)  # Z-score normalization
+        signal = causal_rolling_zscore(signal, fs=record.fs)
 
         peaks = annotation.sample
         symbols = annotation.symbol
         fs = record.fs
         rr_raw = np.diff(peaks) / fs  # RR in seconds
-        rec_median_rr = np.median(rr_raw) + 1e-6  # Patient baseline median RR
+        # RR features are normalized using completed intervals only.
 
         for i in range(2, len(peaks) - 2):
             sym = symbols[i]
@@ -130,18 +158,7 @@ def load_real_mitbih_dataset(records, db_dir=None, window_size=180):
 
             beat_wf = signal[peak_idx - half_w : peak_idx + half_w]
 
-            # Patient-relative RR features
-            rr_prev = rr_raw[i - 1] / rec_median_rr
-            rr_next = rr_raw[i] / rec_median_rr
-            rr_ratio = rr_prev / (rr_next + 1e-6)
-            rr_diff = rr_prev - rr_next
-            
-            local_start = max(0, i - 5)
-            local_end = min(len(rr_raw), i + 5)
-            rr_local_avg = np.mean(rr_raw[local_start:local_end]) / rec_median_rr
-            rr_pre_ratio = rr_prev / (rr_local_avg + 1e-6)
-
-            rr_feat = np.array([rr_prev, rr_next, rr_ratio, rr_diff, rr_local_avg, rr_pre_ratio], dtype=np.float32)
+            rr_feat = causal_rr_features(rr_raw, i)
 
             all_waveforms.append(beat_wf)
             all_rr.append(rr_feat)
@@ -220,26 +237,133 @@ class LIFNeuron(nn.Module):
         return spk, mem
 
 class PowerOfTwoQuantizer(nn.Module):
-    def __init__(self, num_bits=8):
-        super(PowerOfTwoQuantizer, self).__init__()
+    """STE, preserving zero and signed exponents (future RTL must handle right shifts)."""
+    def __init__(self, num_bits=8, min_exponent=-7, max_exponent=7):
+        super().__init__()
         self.num_bits = num_bits
+        self.min_exponent = min_exponent
+        self.max_exponent = max_exponent
 
     def forward(self, weight):
-        sign = torch.sign(weight)
-        abs_w = torch.clamp(torch.abs(weight), min=1e-4, max=16.0)
-        exponent = torch.clamp(torch.round(torch.log2(abs_w)), min=-(2**(self.num_bits-1)-1), max=2**(self.num_bits-1)-1)
-        po2_weight = sign * (2.0 ** exponent)
-        return weight + (po2_weight - weight).detach()
+        mag = weight.abs()
+        is_zero = mag < (2.0 ** self.min_exponent) / 2.0
+        exponent = torch.round(torch.log2(mag.clamp(min=1e-12)))
+        exponent = exponent.clamp(self.min_exponent, self.max_exponent)
+        quantized = torch.where(is_zero, torch.zeros_like(weight),
+                                torch.sign(weight) * torch.pow(2.0, exponent))
+        return weight + (quantized - weight).detach()
+
+# ==============================================================================
+# STEP 1 — FOCAL LOSS & CLASS-WEIGHT HELPER
+# Focal Loss: down-weights easy Normal examples so the network focuses on
+# hard minority classes (SVEB, VEB, Fusion).
+# ==============================================================================
+def compute_class_weights(labels, num_classes=4):
+    """Inverse-frequency weights: w_c = N_total / (num_classes * N_c)."""
+    counts = np.bincount(labels, minlength=num_classes).astype(np.float64)
+    counts = np.maximum(counts, 1.0)          # avoid /0 for missing classes
+    total  = counts.sum()
+    weights = total / (num_classes * counts)
+    # Hard cap: cap max weight at 20x the minimum to stay numerically stable
+    weights = np.clip(weights, 1.0, weights.min() * 20.0)
+    return torch.tensor(weights, dtype=torch.float32)
+
+
+class FocalLoss(nn.Module):
+    """
+    Multi-class Focal Loss (Lin et al., 2017).
+    FL(p_t) = -alpha_t * (1 - p_t)^gamma * log(p_t)
+    - gamma=2 strongly down-weights well-classified Normal beats.
+    - alpha (class weights) further boosts minority-class gradients.
+    """
+    def __init__(self, weight=None, gamma=2.0, label_smoothing=0.1, reduction='mean'):
+        super().__init__()
+        self.gamma           = gamma
+        self.label_smoothing = label_smoothing
+        self.reduction       = reduction
+        self.register_buffer('weight', weight)  # [C] class weights or None
+
+    def forward(self, logits, targets):
+        """logits: [B, C],  targets: [B] (long)."""
+        num_classes = logits.size(1)
+        # Soft cross-entropy with label smoothing
+        log_prob = F.log_softmax(logits, dim=1)             # [B, C]
+        # Build smoothed target distribution
+        with torch.no_grad():
+            smooth_targets = torch.full_like(log_prob, self.label_smoothing / (num_classes - 1))
+            smooth_targets.scatter_(1, targets.unsqueeze(1), 1.0 - self.label_smoothing)
+        # Cross-entropy with smoothed labels
+        ce_loss = -(smooth_targets * log_prob).sum(dim=1)   # [B]
+        # Focal modulation: use p_t of the *true* (hard) class
+        prob = torch.softmax(logits, dim=1)                  # [B, C]
+        p_t  = prob.gather(1, targets.unsqueeze(1)).squeeze(1)  # [B]
+        focal_weight = (1.0 - p_t) ** self.gamma             # [B]
+        loss = focal_weight * ce_loss                         # [B]
+        # Apply per-class alpha weights
+        if self.weight is not None:
+            alpha_t = self.weight[targets]                    # [B]
+            loss    = alpha_t * loss
+        if self.reduction == 'mean':
+            return loss.mean()
+        elif self.reduction == 'sum':
+            return loss.sum()
+        return loss
+
 
 # ------------------------------------------------------------------------------
-# 4. SOFTMAX-FREE SPIKING SELF-ATTENTION (SSA) LAYER
+# 4. SQUEEZE-AND-EXCITATION (SE) CHANNEL ATTENTION  +  SSA LAYER
 # ------------------------------------------------------------------------------
+class SqueezeExcitation(nn.Module):
+    """
+    Lightweight SE channel-attention (Hu et al., 2018).
+    After the SSA produces (B, C, T) features, SE globally summarises each
+    channel with global-average-pooling, learns a per-channel gate in
+    [0, 1], and re-scales the feature map — adaptively amplifying channels
+    that are discriminative for minority classes (SVEB, VEB, Fusion) and
+    suppressing Normal-dominant channels.
+
+    Architecture:
+        x (B, C=24, T=45)
+        → GlobalAvgPool    → (B, C)
+        → Linear(C, C//r)  → ReLU           [squeeze: C→6]
+        → Linear(C//r, C)  → Sigmoid        [excite:  6→C]
+        → reshape → (B, C, 1)
+        → x * gate                          [channel-wise scale]
+
+    Parameters: 24*6 + 6 + 6*24 + 24 = 318  (negligible vs. backbone)
+    At inference on FPGA: SE weights fold into Conv/BN channel scales.
+    """
+    def __init__(self, channels=24, reduction=4):
+        super().__init__()
+        mid = max(channels // reduction, 2)
+        self.fc1 = nn.Linear(channels, mid, bias=True)
+        self.fc2 = nn.Linear(mid, channels, bias=True)
+
+    def forward(self, x):
+        # x: (B, C, T)
+        gap = x.mean(dim=2)                     # (B, C) — global context
+        gate = F.relu(self.fc1(gap))            # (B, mid)
+        gate = torch.sigmoid(self.fc2(gate))    # (B, C)  — per-channel weight ∈ (0,1)
+        return x * gate.unsqueeze(2)            # (B, C, T) — adaptive channel scale
+
 class SpikingSelfAttention(nn.Module):
+    """
+    Softmax-free Spiking Self-Attention (SSA) with Po2-quantised Q/K/V
+    projections (1×1 Conv1d — correct for spiking FPGA; no change needed).
+
+    After the linear-attention output we apply a SqueezeExcitation gate so
+    each of the 24 channels is re-weighted adaptively: channels that carry
+    minority-class (SVEB/VEB/Fusion) discriminative patterns get amplified
+    while Normal-dominant channels are gated down.  This is the right place
+    for "adaptive" weighting — not in Q/K/V which must stay binary/Po2.
+    """
     def __init__(self, in_ch=24, hidden_dim=16, beta=0.9):
         super(SpikingSelfAttention, self).__init__()
         self.hidden_dim = hidden_dim
-        self.po2_quant = PowerOfTwoQuantizer(num_bits=8)
+        self.po2_quant  = PowerOfTwoQuantizer(num_bits=8)
 
+        # Q / K / V stay as 1×1 Conv1d (= per-timestep linear projection)
+        # Po2 quantisation keeps them shift-register friendly on FPGA.
         self.q = nn.Conv1d(in_ch, hidden_dim, 1)
         self.k = nn.Conv1d(in_ch, hidden_dim, 1)
         self.v = nn.Conv1d(in_ch, in_ch, 1)
@@ -247,8 +371,12 @@ class SpikingSelfAttention(nn.Module):
         self.lif_q = LIFNeuron(beta=beta)
         self.lif_k = LIFNeuron(beta=beta)
         self.lif_v = LIFNeuron(beta=beta)
-        self.scale = 1.0 / np.sqrt(hidden_dim)
+        self.scale  = 1.0 / np.sqrt(hidden_dim)
         self.bn_attn = nn.BatchNorm1d(in_ch)
+
+        # SE gate: adaptively recalibrates 24 output channels
+        # (replaces uniform BN-residual with a learned per-channel gate)
+        self.se = SqueezeExcitation(channels=in_ch, reduction=4)
 
     def forward(self, x, mq, mk, mv):
         B = x.size(0)
@@ -271,10 +399,13 @@ class SpikingSelfAttention(nn.Module):
 
         q_t = sq.transpose(1, 2)
         v_t = sv.transpose(1, 2)
-        attn = torch.bmm(q_t, sk) * self.scale
-        out = torch.bmm(attn, v_t).transpose(1, 2).contiguous()
-        
-        out = self.bn_attn(out + x)
+        # Associative linear attention: Q(K^T V) — no quadratic sequence matrix
+        kv  = torch.bmm(sk, v_t)
+        out = (torch.bmm(q_t, kv) * self.scale).transpose(1, 2).contiguous()
+
+        # Residual + BN then SE adaptive channel gate
+        out = self.bn_attn(out + x)   # (B, 24, 45)  residual
+        out = self.se(out)            # (B, 24, 45)  adaptive channel re-weighting
         return out, mq, mk, mv
 
 # ------------------------------------------------------------------------------
@@ -304,14 +435,24 @@ class Proposed_SSAN_Model(nn.Module):
         self.s1_head = nn.Linear(486, 2)
         self.s1_lif = LIFNeuron(beta=beta)
 
-        # Stage-2 Specialist Multi-Class Head
+        # ==============================================================================
+        # STEP 2a — ENHANCED STAGE-2 SPECIALIST HEAD
+        # Deeper (486→256→128→4) with residual projection + stronger Dropout(0.3).
+        # Gives the network more capacity to separate the three minority classes.
+        # ==============================================================================
         self.stage2_specialist = nn.Sequential(
-            nn.Linear(486, 128),
+            nn.Linear(486, 256),
+            nn.GELU(),
+            nn.BatchNorm1d(256),
+            nn.Dropout(0.3),
+            nn.Linear(256, 128),
             nn.GELU(),
             nn.BatchNorm1d(128),
-            nn.Dropout(0.1),
+            nn.Dropout(0.3),
             nn.Linear(128, 4)
         )
+        # Residual projection: maps 486 → 4 to add a shortcut to the final logits
+        self.stage2_residual = nn.Linear(486, 4)
 
     def forward(self, x, rr):
         B = x.size(0)
@@ -345,14 +486,20 @@ class Proposed_SSAN_Model(nn.Module):
             spk_s1, ms1 = self.s1_lif(self.s1_head(fused), ms1)
             s1_spk_accum += spk_s1
 
-            # Dynamic Timestep Controller (DTC) Early Exit at t=3
-            if t == self.early_exit_t:
+            # ==============================================================
+            # STEP 2b — TIGHTENED DTC EARLY-EXIT (reduces false Normal exits)
+            # Narrower RR band [0.90, 1.10] and require ≥3 Stage-1 Normal
+            # spikes (was 2) so only clear-cut sinus beats exit early.
+            # This keeps SVEB/VEB/Fusion beats in Stage-2 instead of being
+            # wrongly labelled Normal at t=3.
+            # ==============================================================
+            if t + 1 == self.early_exit_t:
                 rr_ratio = rr[:, 2]     # Patient-relative RR_ratio
                 rr_pre = rr[:, 5]       # Patient-relative RR_pre_ratio
-                
-                # Normal rhythm check (0.85 to 1.15) + High Stage-1 binary Normal confidence
-                regular_rhythm = (rr_ratio >= 0.85) & (rr_ratio <= 1.15) & (rr_pre >= 0.85) & (rr_pre <= 1.15)
-                confident_normal = (s1_spk_accum[:, 0] >= 2) & (s1_spk_accum[:, 1] == 0) & regular_rhythm & (~early_exit_mask)
+
+                # Tighter normal-rhythm check [0.90, 1.10] + ≥3 confident Normal spikes
+                regular_rhythm = (rr_ratio >= 0.90) & (rr_ratio <= 1.10) & (rr_pre >= 0.90) & (rr_pre <= 1.10)
+                confident_normal = (s1_spk_accum[:, 0] >= 3) & (s1_spk_accum[:, 1] == 0) & regular_rhythm & (~early_exit_mask)
 
                 preds[confident_normal] = 0
                 early_exit_mask[confident_normal] = True
@@ -363,7 +510,9 @@ class Proposed_SSAN_Model(nn.Module):
         complex_idx = torch.where(~early_exit_mask)[0]
 
         if len(complex_idx) > 0:
-            logits = self.stage2_specialist(avg_fused[complex_idx])
+            # STEP 2b — residual logits added to specialist logits
+            logits = (self.stage2_specialist(avg_fused[complex_idx])
+                      + self.stage2_residual(avg_fused[complex_idx]))
             preds[complex_idx] = torch.argmax(logits, dim=-1)
 
         return preds, timesteps_used.mean().item()
@@ -403,11 +552,12 @@ class Proposed_SSAN_Model(nn.Module):
             spk_s1, ms1 = self.s1_lif(self.s1_head(fused), ms1)
             s1_spk_accum += spk_s1
 
-            if t == self.early_exit_t:
+            if t + 1 == self.early_exit_t:
                 rr_ratio = rr[:, 2]
                 rr_pre = rr[:, 5]
-                regular_rhythm = (rr_ratio >= 0.85) & (rr_ratio <= 1.15) & (rr_pre >= 0.85) & (rr_pre <= 1.15)
-                confident_normal = (s1_spk_accum[:, 0] >= 2) & (s1_spk_accum[:, 1] == 0) & regular_rhythm & (~early_exit_mask)
+                # Mirrored tightened DTC thresholds from forward()
+                regular_rhythm = (rr_ratio >= 0.90) & (rr_ratio <= 1.10) & (rr_pre >= 0.90) & (rr_pre <= 1.10)
+                confident_normal = (s1_spk_accum[:, 0] >= 3) & (s1_spk_accum[:, 1] == 0) & regular_rhythm & (~early_exit_mask)
                 # For early-exit normals, assign a one-hot-like logit: class 0 wins clearly
                 normal_logit = torch.zeros(B, 4, device=x.device)
                 normal_logit[:, 0] = 3.0   # strong Normal score
@@ -419,30 +569,55 @@ class Proposed_SSAN_Model(nn.Module):
         avg_fused = accum_features / float(self.T_max)
         complex_idx = torch.where(~early_exit_mask)[0]
         if len(complex_idx) > 0:
-            logits_complex = self.stage2_specialist(avg_fused[complex_idx])
+            # STEP 2b — residual shortcut in forward_proba too
+            logits_complex = (self.stage2_specialist(avg_fused[complex_idx])
+                              + self.stage2_residual(avg_fused[complex_idx]))
             all_logits[complex_idx] = logits_complex
             preds[complex_idx] = torch.argmax(logits_complex, dim=-1)
 
         proba = torch.softmax(all_logits, dim=-1)
         return preds, timesteps_used.mean().item(), proba
 
-# ------------------------------------------------------------------------------
-# 6. TRAINING & EVALUATION PIPELINE (EXACT 80 EPOCHS)
-# ------------------------------------------------------------------------------
-def train_proposed_ssan(model, train_loader, val_loader=None, epochs=80, lr=1e-3, protocol_name=""):
+# ==============================================================================
+# STEP 3 — IMPROVED TRAINING PIPELINE
+# Changes vs. original:
+#   (a) Dynamic inverse-frequency class weights (computed from actual labels)
+#   (b) FocalLoss (gamma=2) for Stage-2 — focuses gradient on SVEB/VEB/Fusion
+#   (c) Label-smoothed CrossEntropyLoss for Stage-1 binary head
+#   (d) Checkpoint on MIN per-class F1 (worst class), not macro-F1
+#       → forces model to improve the weakest class rather than the average
+# DataLoaders are built with WeightedRandomSampler (see run_benchmark).
+# ==============================================================================
+def train_proposed_ssan(model, train_loader, val_loader=None, epochs=80, lr=1e-3,
+                        protocol_name="", train_labels=None):
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-5)
-    
-    weights_t = torch.tensor([1.0, 2.2, 1.8, 3.2], dtype=torch.float32, device=device)
-    bin_weights_t = torch.tensor([1.0, 2.0], dtype=torch.float32, device=device)
-    criterion_s1 = nn.CrossEntropyLoss(weight=bin_weights_t)
-    criterion_s2 = nn.CrossEntropyLoss(weight=weights_t)
+
+    # --- STEP 3a: Dynamic inverse-frequency class weights ---
+    if train_labels is not None:
+        weights_t = compute_class_weights(train_labels, num_classes=4).to(device)
+        # Binary stage-1 weights: weight the abnormal class by mean of minority weights
+        w_normal   = weights_t[0].item()
+        w_abnormal = (weights_t[1] + weights_t[2] + weights_t[3]).item() / 3.0
+        bin_weights_t = torch.tensor([w_normal, w_abnormal], dtype=torch.float32, device=device)
+    else:
+        weights_t     = torch.tensor([1.0, 4.0, 2.5, 8.0], dtype=torch.float32, device=device)
+        bin_weights_t = torch.tensor([1.0, 3.0], dtype=torch.float32, device=device)
+    print(f"  [+] Class weights (N,S,V,F): {weights_t.cpu().numpy().round(3)}", flush=True)
+
+    # --- STEP 3b: Focal Loss (gamma=2) for Stage-2 specialist ---
+    # --- STEP 3c: Label-smoothed loss for Stage-1 binary head  ---
+    criterion_s1 = nn.CrossEntropyLoss(weight=bin_weights_t, label_smoothing=0.1)
+    criterion_s2 = FocalLoss(weight=weights_t, gamma=2.0, label_smoothing=0.1)
 
     print(f"\n[*] Starting Training: {protocol_name} ({epochs} Full Epochs)...", flush=True)
 
     train_losses, train_accs, val_accs, val_f1s = [], [], [], []
-    best_f1 = 0.0
+    # --- STEP 3d: Track worst-class F1 for checkpointing ---
+    best_min_f1  = float("-inf")
     best_weights = None
+    class_names  = ['Normal', 'SVEB', 'VEB', 'Fusion']
+    per_cls_f1   = [0.0] * 4   # initialise for logging
 
     t0 = time.time()
     for epoch in range(epochs):
@@ -455,11 +630,11 @@ def train_proposed_ssan(model, train_loader, val_loader=None, epochs=80, lr=1e-3
             optimizer.zero_grad()
             B = x.size(0)
 
-            m1 = model.lif1.init_leaky(B, 16 * 90, device)
-            m2 = model.lif2.init_leaky(B, 24 * 45, device)
-            mq = model.ssa.lif_q.init_leaky(B, 16 * 45, device)
-            mk = model.ssa.lif_k.init_leaky(B, 16 * 45, device)
-            mv = model.ssa.lif_v.init_leaky(B, 24 * 45, device)
+            m1  = model.lif1.init_leaky(B, 16 * 90, device)
+            m2  = model.lif2.init_leaky(B, 24 * 45, device)
+            mq  = model.ssa.lif_q.init_leaky(B, 16 * 45, device)
+            mk  = model.ssa.lif_k.init_leaky(B, 16 * 45, device)
+            mv  = model.ssa.lif_v.init_leaky(B, 24 * 45, device)
             ms1 = model.s1_lif.init_leaky(B, 2, device)
 
             accum_f, s1_spks = [], []
@@ -473,52 +648,65 @@ def train_proposed_ssan(model, train_loader, val_loader=None, epochs=80, lr=1e-3
                 spk2_spatial = spk2.reshape(B, 24, 45)
 
                 ssa_out, mq, mk, mv = model.ssa(spk2_spatial, mq, mk, mv)
-                flat = model.fc_flat(ssa_out.reshape(B, -1))
+                flat  = model.fc_flat(ssa_out.reshape(B, -1))
                 fused = model.bn_fused(torch.cat([flat, r], dim=-1))
                 accum_f.append(fused)
 
                 spk_s1, ms1 = model.s1_lif(model.s1_head(fused), ms1)
                 s1_spks.append(spk_s1)
 
-            s1_out = torch.stack(s1_spks).sum(dim=0)
-            logits = model.stage2_specialist(torch.stack(accum_f).mean(dim=0))
-            y_s1 = (y != 0).long()
-            
+            s1_out   = torch.stack(s1_spks).sum(dim=0)
+            avg_feat = torch.stack(accum_f).mean(dim=0)
+            logits   = model.stage2_specialist(avg_feat) + model.stage2_residual(avg_feat)
+            y_s1     = (y != 0).long()
+
             loss = criterion_s1(s1_out, y_s1) + 1.5 * criterion_s2(logits, y)
 
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
             optimizer.step()
 
-            total_loss += loss.item()
-            preds_train = torch.argmax(logits, dim=-1)
+            total_loss    += loss.item()
+            preds_train    = torch.argmax(logits, dim=-1)
             correct_train += (preds_train == y).sum().item()
-            total_train += B
+            total_train   += B
 
         scheduler.step()
         epoch_loss = total_loss / len(train_loader)
-        epoch_acc = (correct_train / total_train) * 100.0
+        epoch_acc  = (correct_train / total_train) * 100.0
         train_losses.append(epoch_loss)
         train_accs.append(epoch_acc)
 
         # Validation evaluation per epoch
         if val_loader is not None:
-            acc_val, f1_val, _, _, _ = evaluate_proposed_ssan(model, val_loader)
+            acc_val, f1_val, _, _, metrics_val = evaluate_proposed_ssan(model, val_loader)
             val_accs.append(acc_val)
             val_f1s.append(f1_val)
-            if f1_val > best_f1:
-                best_f1 = f1_val
+
+            # --- STEP 3d: Checkpoint on MINIMUM per-class F1 (worst class) ---
+            per_cls_f1 = [metrics_val['per_class'][c]['f1'] for c in class_names]
+            min_cls_f1 = min(per_cls_f1)
+            if min_cls_f1 > best_min_f1:
+                best_min_f1  = min_cls_f1
                 best_weights = copy.deepcopy(model.state_dict())
 
         if (epoch + 1) % 10 == 0 or epoch == epochs - 1:
-            val_str = f" | Val Acc: {val_accs[-1]:.2f}% | Val F1: {val_f1s[-1]:.2f}%" if val_loader else ""
-            print(f"    Epoch {epoch+1:2d}/{epochs} | Loss: {epoch_loss:.4f} | Train Acc: {epoch_acc:.2f}%{val_str}", flush=True)
+            if val_loader:
+                per_str = "  ".join(f"{c[0]}:{per_cls_f1[i]:.1f}%" for i, c in enumerate(class_names))
+                val_str = (f" | Val Acc: {val_accs[-1]:.2f}% | MacroF1: {val_f1s[-1]:.2f}%"
+                           f" | MinF1: {min_cls_f1:.2f}%  [{per_str}]")
+            else:
+                val_str = ""
+            print(f"    Epoch {epoch+1:2d}/{epochs} | Loss: {epoch_loss:.4f} | "
+                  f"Train Acc: {epoch_acc:.2f}%{val_str}", flush=True)
 
     if best_weights is not None:
         model.load_state_dict(best_weights)
+        print(f"  [+] Loaded best checkpoint (best min-class F1 = {best_min_f1:.2f}%)", flush=True)
 
     print(f"[*] {protocol_name} Training Completed in {time.time() - t0:.1f}s.", flush=True)
     return train_losses, train_accs, val_accs, val_f1s
+
 
 def evaluate_proposed_ssan(model, test_loader):
     """
@@ -537,7 +725,7 @@ def evaluate_proposed_ssan(model, test_loader):
             y_true.extend(y.cpu().numpy())
             y_pred.extend(pred.cpu().numpy())
             y_proba.extend(proba.cpu().numpy())
-            t_used.append(avg_t)
+            t_used.extend([avg_t] * len(y))
 
     y_true  = np.array(y_true)
     y_pred  = np.array(y_pred)
@@ -696,9 +884,9 @@ def generate_publication_plots(train_losses_a, train_accs_a, val_accs_a, dict_a,
     ax1.set_ylim(0, 10)
     ax2 = ax1.twinx()
     ax2.bar(x + width/2, energy_savings, width, label='Energy Savings (%)', color='#2ecc71')
-    ax2.set_ylabel('Energy Savings % (Higher = Better)', color='#2ecc71', fontweight='bold')
+    ax2.set_ylabel('Theoretical Timestep Reduction %', color='#2ecc71', fontweight='bold')
     ax2.set_ylim(0, 100)
-    plt.title('Dynamic Timestep Controller (DTC) Low-Power Hardware Savings', fontsize=12, fontweight='bold')
+    plt.title('Dynamic Timestep Controller (DTC) Logical Timestep Reduction (Not Power Measurement)', fontsize=12, fontweight='bold')
     ax1.set_xticks(x); ax1.set_xticklabels(protocols, fontweight='bold')
     fig.tight_layout()
     plt.savefig('dtc_energy_timesteps_chart.png', dpi=300); plt.close()
@@ -770,36 +958,74 @@ def run_real_mitbih_proposed_benchmark(custom_path=None):
     lbl_all = np.concatenate([lbl_ds1, lbl_ds2], axis=0)
     rec_all = np.concatenate([rec_ds1, rec_ds2], axis=0)
 
-    train_idx, test_idx = patient_specific_split(wf_all, rr_all, lbl_all, rec_all, test_ratio=0.2)
+    train_val_idx, test_idx = patient_specific_split(wf_all, rr_all, lbl_all, rec_all, test_ratio=0.2)
+    train_sub, val_sub = patient_specific_split(wf_all[train_val_idx], rr_all[train_val_idx], lbl_all[train_val_idx], rec_all[train_val_idx], test_ratio=0.2, seed=43)
+    train_idx, val_idx = train_val_idx[train_sub], train_val_idx[val_sub]
+    assert not(set(train_idx) & set(val_idx) or set(train_idx) & set(test_idx) or set(val_idx) & set(test_idx))
 
     train_intra = ECGDataset(wf_all[train_idx], rr_all[train_idx], lbl_all[train_idx])
-    test_intra  = ECGDataset(wf_all[test_idx], rr_all[test_idx], lbl_all[test_idx])
+    val_intra   = ECGDataset(wf_all[val_idx],   rr_all[val_idx],   lbl_all[val_idx])
+    test_intra  = ECGDataset(wf_all[test_idx],  rr_all[test_idx],  lbl_all[test_idx])
 
-    loader_train_intra = DataLoader(train_intra, batch_size=256, shuffle=True)
-    loader_test_intra  = DataLoader(test_intra, batch_size=256, shuffle=False)
+    # ===========================================================================
+    # STEP 3 — WeightedRandomSampler: each training batch sees all 4 classes
+    # equally by over-sampling SVEB/VEB/Fusion and under-sampling Normal.
+    # ===========================================================================
+    from torch.utils.data import WeightedRandomSampler
+    lbl_train_intra = lbl_all[train_idx]
+    cls_counts_intra = np.bincount(lbl_train_intra, minlength=4).astype(np.float64)
+    cls_counts_intra = np.maximum(cls_counts_intra, 1.0)
+    sample_wts_intra = (1.0 / cls_counts_intra)[lbl_train_intra]          # per-sample weight
+    sampler_intra    = WeightedRandomSampler(
+        weights     = torch.tensor(sample_wts_intra, dtype=torch.float64),
+        num_samples = len(lbl_train_intra),
+        replacement = True
+    )
+    loader_train_intra = DataLoader(train_intra, batch_size=256, sampler=sampler_intra)
+    loader_val_intra   = DataLoader(val_intra,   batch_size=256, shuffle=False)
+    loader_test_intra  = DataLoader(test_intra,  batch_size=256, shuffle=False)
 
     print("\n" + "-"*80, flush=True)
     print(" [Protocol A] Patient-Specific Stratified Split (80% Train / 20% Test)", flush=True)
     print("-"*80, flush=True)
     m_intra = Proposed_SSAN_Model().to(device)
     train_losses_a, train_accs_a, val_accs_a, val_f1s_a = train_proposed_ssan(
-        m_intra, loader_train_intra, val_loader=loader_test_intra, epochs=80, protocol_name="Protocol A (Intra-Patient)"
+        m_intra, loader_train_intra, val_loader=loader_val_intra, epochs=80,
+        protocol_name="Protocol A (Intra-Patient)", train_labels=lbl_train_intra
     )
     acc_intra, f1_intra, t_intra, report_intra, dict_intra = evaluate_proposed_ssan(m_intra, loader_test_intra)
 
     # Protocol B: Inter-Patient Split (DS1 -> DS2)
-    train_inter = ECGDataset(wf_ds1, rr_ds1, lbl_ds1)
-    test_inter  = ECGDataset(wf_ds2, rr_ds2, lbl_ds2)
+    from sklearn.model_selection import GroupShuffleSplit
+    split = GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42)
+    i_train, i_val = next(split.split(wf_ds1, lbl_ds1, groups=rec_ds1))
+    assert set(rec_ds1[i_train]).isdisjoint(set(rec_ds1[i_val]))
+    assert set(rec_ds1).isdisjoint(set(rec_ds2))
+    train_inter = ECGDataset(wf_ds1[i_train], rr_ds1[i_train], lbl_ds1[i_train])
+    val_inter   = ECGDataset(wf_ds1[i_val],   rr_ds1[i_val],   lbl_ds1[i_val])
+    test_inter  = ECGDataset(wf_ds2,           rr_ds2,          lbl_ds2)
 
-    loader_train_inter = DataLoader(train_inter, batch_size=256, shuffle=True)
-    loader_test_inter  = DataLoader(test_inter, batch_size=256, shuffle=False)
+    # STEP 3 — WeightedRandomSampler for Protocol B training set
+    lbl_train_inter  = lbl_ds1[i_train]
+    cls_counts_inter = np.bincount(lbl_train_inter, minlength=4).astype(np.float64)
+    cls_counts_inter = np.maximum(cls_counts_inter, 1.0)
+    sample_wts_inter = (1.0 / cls_counts_inter)[lbl_train_inter]
+    sampler_inter    = WeightedRandomSampler(
+        weights     = torch.tensor(sample_wts_inter, dtype=torch.float64),
+        num_samples = len(lbl_train_inter),
+        replacement = True
+    )
+    loader_train_inter = DataLoader(train_inter, batch_size=256, sampler=sampler_inter)
+    loader_val_inter   = DataLoader(val_inter,   batch_size=256, shuffle=False)
+    loader_test_inter  = DataLoader(test_inter,  batch_size=256, shuffle=False)
 
     print("\n" + "-"*80, flush=True)
     print(" [Protocol B] Inter-Patient Evaluation Split (AAMI DS1 -> DS2)", flush=True)
     print("-"*80, flush=True)
     m_inter = Proposed_SSAN_Model().to(device)
     train_losses_b, train_accs_b, val_accs_b, val_f1s_b = train_proposed_ssan(
-        m_inter, loader_train_inter, val_loader=loader_test_inter, epochs=80, protocol_name="Protocol B (Inter-Patient)"
+        m_inter, loader_train_inter, val_loader=loader_val_inter, epochs=80,
+        protocol_name="Protocol B (Inter-Patient)", train_labels=lbl_train_inter
     )
     acc_inter, f1_inter, t_inter, report_inter, dict_inter = evaluate_proposed_ssan(m_inter, loader_test_inter)
 
@@ -825,7 +1051,7 @@ def run_real_mitbih_proposed_benchmark(custom_path=None):
         print(f"  Cohen's Kappa   : {d['kappa']:.4f}%", flush=True)
         print(f"  MCC             : {d['mcc']:.4f}%", flush=True)
         print(f"  Macro AUC-ROC   : {d['auc_macro']:.4f}%", flush=True)
-        print(f"  Avg Timesteps   : {t_val:.4f}/10  →  DTC Energy Savings: {es:.2f}%", flush=True)
+        print(f"  Avg Timesteps   : {t_val:.4f}/10  →  Theoretical Timestep Reduction: {es:.2f}%", flush=True)
         print(f"\n  {'Class':<8} {'Se(%)':<9} {'Sp(%)':<9} {'+P(%)':<9} {'F1(%)':<9} "
               f"{'FPR(%)':<9} {'FNR(%)':<9} {'DER(%)':<9} {'AUC(%)':<9} "
               f"{'TP':<7} {'TN':<7} {'FP':<7} {'FN':<7}", flush=True)

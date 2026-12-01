@@ -1,0 +1,30 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Environments
+venv/
+env/
+.venv
+
+# Jupyter checkpoints
+.ipynb_checkpoints
+
+# Vivado build logs and temp files
+*.jou
+*.log
+*.pb
+*.wdb
+*.str
+*.backup.jou
+*.backup.log
+.Xil/
+xsim.dir/
+
+# OS files
+.DS_Store
+Thumbs.db

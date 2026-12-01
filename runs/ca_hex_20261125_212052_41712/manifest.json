@@ -1,0 +1,192 @@
+{
+  "format": "ca-ssan-q16-v1",
+  "checkpoint_sha256": "bf490e8d78718a4aa84e32b60c115a3670f457bc59bff2edec0fcf62c7c45d19",
+  "fractional_bits": 16,
+  "word_bits": 32,
+  "accumulator_bits": 64,
+  "weight_bits": 8,
+  "zero_code": "80",
+  "exponent_range": [
+    -7,
+    7
+  ],
+  "layout": "C order: output,input,kernel; channel-major features",
+  "rounding": "nearest-even at export; arithmetic right shift and floor division during inference",
+  "saturation": "signed int32 after affine, attention, membrane and final average",
+  "threshold_q16": [
+    13107,
+    13107,
+    13107,
+    131072
+  ],
+  "confidence": "host softmax probability margin; not RTL",
+  "timesteps": [
+    3,
+    6,
+    10
+  ],
+  "layers": {
+    "c1": {
+      "shape": [
+        16,
+        1,
+        5
+      ],
+      "weights": "c1_weights.hex",
+      "bias": "c1_bias.hex"
+    },
+    "c2": {
+      "shape": [
+        24,
+        16,
+        3
+      ],
+      "weights": "c2_weights.hex",
+      "bias": "c2_bias.hex"
+    },
+    "q": {
+      "shape": [
+        16,
+        24,
+        1
+      ],
+      "weights": "q_weights.hex",
+      "bias": "q_bias.hex"
+    },
+    "k": {
+      "shape": [
+        16,
+        24,
+        1
+      ],
+      "weights": "k_weights.hex",
+      "bias": "k_bias.hex"
+    },
+    "v": {
+      "shape": [
+        24,
+        24,
+        1
+      ],
+      "weights": "v_weights.hex",
+      "bias": "v_bias.hex"
+    },
+    "proj": {
+      "shape": [
+        64,
+        120
+      ],
+      "weights": "proj_weights.hex",
+      "bias": "proj_bias.hex"
+    },
+    "head.0": {
+      "shape": [
+        32,
+        70
+      ],
+      "weights": "head_0_weights.hex",
+      "bias": "head_0_bias.hex"
+    },
+    "head.2": {
+      "shape": [
+        4,
+        32
+      ],
+      "weights": "head_2_weights.hex",
+      "bias": "head_2_bias.hex"
+    }
+  },
+  "vectors": [
+    {
+      "name": "zero",
+      "input": "zero_input.hex",
+      "logits": "zero_logits.hex",
+      "class_id": 2,
+      "timesteps": 10,
+      "torch_class": 2,
+      "torch_timesteps": 10,
+      "max_logit_error": 0.00011639390140771866
+    },
+    {
+      "name": "random",
+      "input": "random_input.hex",
+      "logits": "random_logits.hex",
+      "class_id": 0,
+      "timesteps": 10,
+      "torch_class": 0,
+      "torch_timesteps": 10,
+      "max_logit_error": 0.00011661648750305176
+    },
+    {
+      "name": "impulse",
+      "input": "impulse_input.hex",
+      "logits": "impulse_logits.hex",
+      "class_id": 0,
+      "timesteps": 10,
+      "torch_class": 0,
+      "torch_timesteps": 10,
+      "max_logit_error": 6.416440010070801e-05
+    },
+    {
+      "name": "development_class_0",
+      "input": "development_class_0_input.hex",
+      "logits": "development_class_0_logits.hex",
+      "class_id": 0,
+      "timesteps": 10,
+      "torch_class": 0,
+      "torch_timesteps": 10,
+      "max_logit_error": 0.00013366341590881348
+    },
+    {
+      "name": "development_class_1",
+      "input": "development_class_1_input.hex",
+      "logits": "development_class_1_logits.hex",
+      "class_id": 2,
+      "timesteps": 10,
+      "torch_class": 2,
+      "torch_timesteps": 10,
+      "max_logit_error": 0.00012832880020141602
+    },
+    {
+      "name": "development_class_2",
+      "input": "development_class_2_input.hex",
+      "logits": "development_class_2_logits.hex",
+      "class_id": 0,
+      "timesteps": 10,
+      "torch_class": 0,
+      "torch_timesteps": 10,
+      "max_logit_error": 0.00011296570301055908
+    }
+  ],
+  "files_sha256": {
+    "c1_bias.hex": "56e969184d2b0dd9a5bcfe3281d14934c0bb414c0ca2ba11ec4dcb6e0a7b1963",
+    "c1_weights.hex": "7f41ac4eab3403ef33de10dd4db1df798cd917f52731a13edfd430f0f133accc",
+    "c2_bias.hex": "6277a8f80807791a50dd073233eb01990e4aa4c3da1238930250c4371f9ef493",
+    "c2_weights.hex": "fc44d1f42daa22a5d82d53dd0a5fea411304821ffbb12664e6b706567c004324",
+    "development_class_0_input.hex": "e92135e49b931a00b198165f1b86ed15b708c5efef736a7c4b2c4c3dac8f1683",
+    "development_class_0_logits.hex": "d8d447dddfafeeec2d7147e89022a28434c7683f7c6b0e6a01f7ab1897c89bd5",
+    "development_class_1_input.hex": "edd256d2b3581ddd79edb20d8c35323836f6a40f2008fe5becf9a1b63b59236c",
+    "development_class_1_logits.hex": "88964b2fd34e4a42503c24e5bb0db3b1caa1644cdf7a1e258974461549b1c43b",
+    "development_class_2_input.hex": "c50ce4a00e19a59e089ab017f5bd7dc14ba6cf0278f0a1895e2dedfb9749935c",
+    "development_class_2_logits.hex": "2bda1e01079c408f6938b6d66137526834e3225a270363e0075bad800cb7ed02",
+    "head_0_bias.hex": "750af2e5715a1157439a3db7efd747617e14be0f81a1b5a6d127df28ef433fe3",
+    "head_0_weights.hex": "59fcb3b09acda1b29d4930b6fe1233a663a84a327125c2cadc0117c1e4ded833",
+    "head_2_bias.hex": "dc7be145db67d83b472ee5c3594c042ec2331197e3cd4eaa072189d7c2208b98",
+    "head_2_weights.hex": "ee031e41d7d37b6ac5437fbf0f7f32f8ecd19769714546c1e84796ab3fccc1ce",
+    "impulse_input.hex": "f3834fe9d8166920e6f950c33aa4ccb0110cf1be132ccf7e962aae44bd749716",
+    "impulse_logits.hex": "3c5e14554bc70b9f210c8f4f289f0e3f4c9ad7f701aa743a584bdf38bba0edad",
+    "k_bias.hex": "7c4c1bd586431203b016ca22159513c11896220f5a632ad140fc3a5e902e3515",
+    "k_weights.hex": "5465c90f71cf5470d923cfdb5a1111470166a65983af8f0635858e28014d66d0",
+    "proj_bias.hex": "d9fcb5a82d947159d3e68d0d335f5e67121d973ed1e129391762b69d7edddd14",
+    "proj_weights.hex": "590489c8164063b4d082b214db737aa8a325e795e5709f1f7b1b872a74f53d40",
+    "q_bias.hex": "a83d561da45801d0d9c93d2f67fbb44c3e1a0586a2651c7dfa0c03bd723c0126",
+    "q_weights.hex": "cf4502d4871844bef4cb9c193554151df0f797162063358228cf1054fc7ff4d6",
+    "random_input.hex": "417e40565d098c939a6023d47da7012f7fa2dc4cc1151cfe0e3e3f8569811f77",
+    "random_logits.hex": "e0ee4cf073d7cd0d1b4ee0d3349a9bc7456bb9ec8f53bce9ed15f812842d1bd7",
+    "thresholds.hex": "a5049ddeeb8131453bd8382c043aa8c0243c5ab1fde35cc802f443a55c85bdea",
+    "v_bias.hex": "85b30fe1302b88ada49f1a4711d051d6a8d309c64fb36109bea310818fa27aa5",
+    "v_weights.hex": "5d6356bbb3643ec44a30b3c3d40fe7345b1f5e27e42cf7b79ff6f4e57d56ae1a",
+    "zero_input.hex": "abc42d21a82fec1f581de54c4e50b808596f4e4ddf19a67f7f4edcd2b7522fda",
+    "zero_logits.hex": "4428f03cf0d07be96170cebc3cf2606d581a0fc742366992deedf91826d27a70"
+  }
+}
