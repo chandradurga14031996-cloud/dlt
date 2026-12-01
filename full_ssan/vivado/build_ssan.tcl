@@ -27,10 +27,12 @@ foreach delay {max min} {
     if {[llength $paths] == 0} {error "No constrained timing path found ($delay)"}
     if {[get_property SLACK [lindex $paths 0]] < 0} {error "Timing failed ($delay)"}
 }
-# Vivado write_bitstream performs its own mandatory DRC checks.
+# Pair the bitstream with the HWH from this block design.
+set hwh_candidates [glob -nocomplain -directory $project_dir */sources_1/bd/$design_name/hw_handoff/$design_name.hwh]
+if {[llength $hwh_candidates] != 1} {error "Expected exactly one generated block-design HWH"}
 set output [file join $project_dir ssan_full_top.bit]
 write_bitstream $output
-puts "Bitstream: $output"
-puts "Use only the HWH generated from this exact block design. Verify matching metadata before board testing."
-puts "Power report is an estimate, not a physical measurement. No SAIF imported."
-puts "Build completion does not establish functional equivalence or accuracy."
+file copy [lindex $hwh_candidates 0] [file rootname $output].hwh
+file copy $weight_manifest [file rootname $output].manifest.json
+puts "PYNQ overlay and matching HWH: $output"
+puts "Power report is a Vivado estimate. Measure board-input power separately."

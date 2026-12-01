@@ -1,5 +1,5 @@
 # ==============================================================================
-# VIVADO IP INTEGRATOR — FULL SSAN BUILD TEMPLATE (UNVERIFIED)
+# VIVADO IP INTEGRATOR — FULL TRAINED SSAN BUILD
 # Target Board : AMD-Xilinx PYNQ-Z2 (Zynq-7020 SoC / xc7z020clg400-1)
 # Design Name  : ssan_pynqz2_bd
 # ==============================================================================
@@ -7,14 +7,18 @@
 set design_name "ssan_pynqz2_bd"
 set target_part "xc7z020clg400-1"
 
-# Resolve paths relative to this script, not the Tcl console working directory.
-set script_dir [file dirname [file normalize [info script]]]
-set root [file dirname $script_dir]
-set project_dir [file join $root build_full_ssan]
-set rtl_dir [file join $root rtl]
-set weight_dir [file join $root weights]
-if {![file exists [file join $rtl_dir ssan_accelerator_top.v]]} {error "Full trained SSAN RTL missing; legacy classifier will not be built."}
-if {![file exists [file join $weight_dir manifest.json]]} {error "Trained parameter manifest missing."}
+foreach key {SSAN_HLS_PROJECT SSAN_VIVADO_PROJECT} {
+    if {![info exists ::env($key)] || $::env($key) eq ""} {error "Set $key first"}
+}
+set hls_project [file normalize $::env(SSAN_HLS_PROJECT)]
+set project_dir [file normalize $::env(SSAN_VIVADO_PROJECT)]
+set ip_repo_dir [file join $hls_project solution impl ip]
+if {![file isfile [file join $ip_repo_dir component.xml]]} {error "Full SSAN IP missing. Run build_hls.tcl first."}
+set weight_manifest [file join $hls_project parameters manifest.json]
+if {![file isfile $weight_manifest]} {error "HLS build checkpoint manifest missing."}
+set clk_file [open [file join $hls_project clock_mhz.txt] r]
+set clock_mhz [string trim [read $clk_file]]
+close $clk_file
 if {[llength [get_projects -quiet]] != 0} {
     error "Close the existing project before sourcing this script."
 }
@@ -27,12 +31,11 @@ if {[llength $board_parts] == 0} {
 }
 create_project ssan_pynqz2_proj $project_dir -part $target_part
 set_property board_part [lindex $board_parts 0] [current_project]
-set rtl_files [glob -nocomplain -directory $rtl_dir *.v]
-set weight_files [glob -nocomplain -directory $weight_dir *.hex *.mem]
-if {[llength $weight_files] == 0} {error "No trained parameter memory files found."}
-add_files -norecurse $rtl_files
-add_files -norecurse $weight_files
-update_compile_order -fileset sources_1
+set_property ip_repo_paths [list $ip_repo_dir] [current_project]
+update_ip_catalog
+if {![llength [get_ipdefs -all xilinx.com:hls:ssan_accelerator:1.0]]} {
+    error "Expected full SSAN HLS IP was not indexed"
+}
 
 # Create Block Design in Vivado IP Integrator
 puts "INFO: Creating Vivado IP Integrator Block Design '$design_name'..."
@@ -46,7 +49,7 @@ set processing_system7_0 [create_bd_cell -type ip -vlnv xilinx.com:ip:processing
 
 apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 -config {make_external "FIXED_IO, DDR" apply_board_preset "1" Master "Disable" Slave "Disable"} [get_bd_cells processing_system7_0]
 set_property -dict [list \
-    CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ {100} \
+    CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ $clock_mhz \
     CONFIG.PCW_USE_M_AXI_GP0 {1} \
     CONFIG.PCW_USE_S_AXI_HP0 {1} \
     CONFIG.PCW_EN_CLK0_PORT {1} \
@@ -57,14 +60,14 @@ set_property -dict [list \
 # 2. INSTANTIATE PROCESSOR SYSTEM RESET
 # ------------------------------------------------------------------------------
 puts "INFO: Instantiating Processor System Reset Block..."
-set rst_ps7_0_100M [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0_100M]
+set rst_ps7_0 [create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 rst_ps7_0]
 
-set_property CONFIG.C_EXT_RESET_HIGH {0} $rst_ps7_0_100M
+set_property CONFIG.C_EXT_RESET_HIGH {0} $rst_ps7_0
 set reset_locked [create_bd_cell -type ip -vlnv xilinx.com:ip:xlconstant:1.1 reset_locked]
 set_property -dict [list CONFIG.CONST_WIDTH {1} CONFIG.CONST_VAL {1}] $reset_locked
-connect_bd_net [get_bd_pins reset_locked/dout] [get_bd_pins rst_ps7_0_100M/dcm_locked]
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins rst_ps7_0_100M/slowest_sync_clk]
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0_100M/ext_reset_in]
+connect_bd_net [get_bd_pins reset_locked/dout] [get_bd_pins rst_ps7_0/dcm_locked]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins rst_ps7_0/slowest_sync_clk]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_RESET0_N] [get_bd_pins rst_ps7_0/ext_reset_in]
 
 # ------------------------------------------------------------------------------
 # 3. INSTANTIATE AXI DIRECT MEMORY ACCESS (DMA)
@@ -95,7 +98,7 @@ connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] \
                [get_bd_pins ps7_0_axi_periph/M00_ACLK] \
                [get_bd_pins axi_dma_0/s_axi_lite_aclk]
 
-connect_bd_net [get_bd_pins rst_ps7_0_100M/peripheral_aresetn] \
+connect_bd_net [get_bd_pins rst_ps7_0/peripheral_aresetn] \
                [get_bd_pins ps7_0_axi_periph/ARESETN] \
                [get_bd_pins ps7_0_axi_periph/S00_ARESETN] \
                [get_bd_pins ps7_0_axi_periph/M00_ARESETN] \
@@ -117,27 +120,29 @@ connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] \
                [get_bd_pins axi_dma_0/m_axi_s2mm_aclk] \
                [get_bd_pins processing_system7_0/S_AXI_HP0_ACLK]
 
-connect_bd_net [get_bd_pins rst_ps7_0_100M/peripheral_aresetn] [get_bd_pins axi_smc/aresetn]
+connect_bd_net [get_bd_pins rst_ps7_0/peripheral_aresetn] [get_bd_pins axi_smc/aresetn]
 
 connect_bd_intf_net [get_bd_intf_pins axi_dma_0/M_AXI_MM2S] [get_bd_intf_pins axi_smc/S00_AXI]
 connect_bd_intf_net [get_bd_intf_pins axi_dma_0/M_AXI_S2MM] [get_bd_intf_pins axi_smc/S01_AXI]
 connect_bd_intf_net [get_bd_intf_pins axi_smc/M00_AXI] [get_bd_intf_pins processing_system7_0/S_AXI_HP0]
 
 # ------------------------------------------------------------------------------
-# 6. ADD SSAN VERILOG ACCELERATOR MODULE & AXI-STREAM DATA CHANNELS
+# 6. ADD FULL SSAN HLS ACCELERATOR & AXI-STREAM DATA CHANNELS
 # ------------------------------------------------------------------------------
-puts "INFO: Adding SSAN Neuromorphic Accelerator Verilog Module..."
-set ssan_accelerator_top_0 [create_bd_cell -type module -reference ssan_accelerator_top ssan_accelerator_top_0]
+puts "INFO: Adding trained SSAN HLS accelerator..."
+create_bd_cell -type ip -vlnv xilinx.com:hls:ssan_accelerator:1.0 ssan_core
 
-# DMA MM2S Master -> SSAN Slave (Input ECG Features Stream)
-connect_bd_intf_net [get_bd_intf_pins axi_dma_0/M_AXIS_MM2S] [get_bd_intf_pins ssan_accelerator_top_0/s_axis]
-
-# SSAN Master -> DMA S2MM Slave (Output Arrhythmia Classification Stream)
-connect_bd_intf_net [get_bd_intf_pins ssan_accelerator_top_0/m_axis] [get_bd_intf_pins axi_dma_0/S_AXIS_S2MM]
+set axis_sink [get_bd_intf_pins -of_objects [get_bd_cells ssan_core] -filter {MODE == Slave && VLNV =~ "*:axis:*"}]
+set axis_source [get_bd_intf_pins -of_objects [get_bd_cells ssan_core] -filter {MODE == Master && VLNV =~ "*:axis:*"}]
+if {[llength $axis_sink] != 1 || [llength $axis_source] != 1} {
+    error "Expected one input and one output AXI stream on the SSAN HLS IP"
+}
+connect_bd_intf_net [get_bd_intf_pins axi_dma_0/M_AXIS_MM2S] $axis_sink
+connect_bd_intf_net $axis_source [get_bd_intf_pins axi_dma_0/S_AXIS_S2MM]
 
 # Connect Clock and Reset to SSAN Module
-connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ssan_accelerator_top_0/clk]
-connect_bd_net [get_bd_pins rst_ps7_0_100M/peripheral_aresetn] [get_bd_pins ssan_accelerator_top_0/rst_n]
+connect_bd_net [get_bd_pins processing_system7_0/FCLK_CLK0] [get_bd_pins ssan_core/ap_clk]
+connect_bd_net [get_bd_pins rst_ps7_0/peripheral_aresetn] [get_bd_pins ssan_core/ap_rst_n]
 
 # ------------------------------------------------------------------------------
 # 7. ASSIGN ADDRESS SPACE & VALIDATE BLOCK DESIGN
